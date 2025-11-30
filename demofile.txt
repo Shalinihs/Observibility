@@ -1,0 +1,169 @@
+AKS Microservices Observability Testing Plan
+1️⃣ App-Level Trace Tests
+A. Successful Requests
+
+Endpoint: /departments (Department service)
+
+What it does: Returns list of departments.
+
+How to test:
+
+curl http://localhost:8080/departments
+
+
+Expected result: HTTP 200 OK, spans show request flow.
+
+Observed in Grafana/Tempo: Span for Department service request, duration, no error.
+
+B. Simulated Error
+
+Endpoint: /departments/error (Department service)
+
+What it does: Throws runtime exception.
+
+Spring Boot code snippet:
+
+@GetMapping("/departments/error")
+public ResponseEntity<String> error() {
+    throw new RuntimeException("Simulated error");
+}
+
+
+How to test:
+
+curl http://localhost:8080/departments/error
+
+
+Expected result: HTTP 500
+
+Observed in Grafana/Tempo: Failed span with exception message.
+
+C. Slow Response / Latency
+
+Endpoint: /departments/slow
+
+Spring Boot code snippet:
+
+@GetMapping("/departments/slow")
+public ResponseEntity<String> slow() throws InterruptedException {
+    Thread.sleep(2000); // 2 sec delay
+    return ResponseEntity.ok("Delayed response");
+}
+
+
+How to test:
+
+curl http://localhost:8080/departments/slow
+
+
+Expected result: HTTP 200 after 2s delay
+
+Observed in Grafana/Tempo: Span shows high latency.
+
+2️⃣ System-Level Trace Tests (Pixie/eBPF)
+A. CPU/Memory Spike
+
+How to simulate: Run intensive loop in a service endpoint:
+
+@GetMapping("/cpu")
+public String cpuSpike() {
+    for(long i=0;i<1_000_000_000L;i++) Math.sqrt(i);
+    return "CPU spike done";
+}
+
+
+Test:
+
+curl http://localhost:8080/departments/cpu
+
+
+Observed: Pixie dashboard / Grafana metrics show CPU spike on that pod.
+
+B. Network Latency
+
+How to simulate: Kill dependent pod (e.g., Department service)
+
+kubectl delete pod <department-pod-name> -n dev
+
+
+Test: Employee service calls Department → fails
+
+Observed: Pixie shows network timeout; OpenTelemetry spans show failed call.
+
+C. Resource Exhaustion
+
+Run temporary pod to stress node:
+
+kubectl run stress --image=busybox -n dev -- sh -c "while true; do dd if=/dev/zero of=/dev/null; done"
+
+
+Observed: Node CPU spike; impacts running microservices. Grafana metrics show effect.
+
+3️⃣ Resource-Level Trace Tests
+A. Redis / Database Down
+
+Stop Redis pod:
+
+kubectl delete pod redis-pod -n dev
+
+
+Employee service calls Redis → fails
+
+Observed: OpenTelemetry spans show Redis failure; Pixie shows network issue.
+
+B. Inter-Service Failure
+
+Delete Department service pod:
+
+kubectl delete pod department-service-<id> -n dev
+
+
+Employee service calling Department → HTTP 500/timeout
+
+Observed: App-level span shows exception, resource-level view shows missing service.
+
+C. Success Scenario
+
+All pods running, call Employee → Department service
+
+curl http://localhost:8081/employees
+
+
+Observed: Spans show successful inter-service call, normal duration, no errors.
+
+4️⃣ Viewing in Grafana / Tempo
+
+Grafana URL: http://localhost:3000
+
+Login: admin/admin
+
+Observe:
+
+App-level: OpenTelemetry traces
+
+System-level: Pixie metrics (CPU, memory, network)
+
+Resource-level: Inter-service calls, Redis/DB latency
+
+You can filter traces by namespace/pod/service.
+
+
+| Trace Type     | Test Scenario      | How to Trigger                   | Expected in Grafana/Tempo          |
+| -------------- | ------------------ | -------------------------------- | ---------------------------------- |
+| App-level      | Success            | `/departments`                   | Normal span, 200 OK                |
+| App-level      | Error              | `/departments/error`             | Failed span, exception             |
+| App-level      | Slow response      | `/departments/slow`              | High latency span                  |
+| System-level   | CPU spike          | `/departments/cpu` or stress pod | High CPU metrics in Pixie          |
+| System-level   | Network failure    | Delete pod                       | Timeout/error spans, network issue |
+| Resource-level | Redis/DB down      | Delete Redis pod                 | Failed DB span, network error      |
+| Resource-level | Inter-service fail | Delete Department pod            | Failed inter-service span          |
+
+
+
+| Metric / Trace Type            | Category       | Observed By         |
+| ------------------------------ | -------------- | ------------------- |
+| Internal endpoint logic        | App-level      | OpenTelemetry spans |
+| CPU, Memory, Disk, Node        | System-level   | Pixie/eBPF, Grafana |
+| Inter-service calls, DB, Redis | Resource-level | OpenTelemetry spans |
+
+
